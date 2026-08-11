@@ -34,7 +34,7 @@ generateBytecode stmts =
 -- Internal functions
 generateStmt :: Stmt -> Generator ()
 generateStmt (ExprStmt expr) = generateExpr expr
-generateStmt (If condition thenBlock mElseBlock) =
+generateStmt (If condition thenBlock mElseBlock _) =
   case mElseBlock of
     Nothing -> do
       endLabel <- newLabel
@@ -52,7 +52,7 @@ generateStmt (If condition thenBlock mElseBlock) =
       emit $ LABEL elseLabel
       generateBlock elseBlock
       emit $ LABEL endLabel
-generateStmt (OnEvent (KeyPress eventType) body) = do
+generateStmt (OnEvent (KeyPress eventType) body _) = do
     currentState <- get
     let handlerInitialState = GeneratorState { instructions = [], labelCount = labelCount currentState, handlerMap = Map.empty }
 
@@ -65,34 +65,32 @@ generateStmt (OnEvent (KeyPress eventType) body) = do
                 { labelCount = labelCount handlerFinalState
                 , handlerMap = Map.insert handlerLabel handlerInstrs (handlerMap currentState)
                 }
-generateStmt (Decl var expr) = do
+generateStmt (Decl var expr _) = do
   generateExpr expr
   emit $ STORE var
-generateStmt (Assign var expr) = do
+generateStmt (Assign var expr _) = do
   generateExpr expr
   emit $ STORE var
-generateStmt _ = undefined -- Handle other statements later
 
 generateExpr :: Expr -> Generator ()
 generateExpr (LitInt n) = emit $ PUSH_INT n
 generateExpr (LitStr s) = emit $ PUSH_STR s
 generateExpr (LitBool b) = emit $ PUSH_BOOL b
-generateExpr (Var ident) = emit $ LOAD ident
-generateExpr (Member obj member) = do
+generateExpr (Var ident _) = emit $ LOAD ident
+generateExpr (Member obj member _) = do
   generateExpr obj
   emit $ LOAD_MEMBER member
-generateExpr (Unary op expr) = do
+generateExpr (Unary op expr _) = do
   generateExpr expr
   emit $ UOP op
-generateExpr (Binary op left right) = do
+generateExpr (Binary op left right _) = do
   generateExpr left
   generateExpr right
   emit $ OP op
-generateExpr (Call callee args) = do
+generateExpr (Call callee args _) = do
   mapM_ generateExpr args
   generateExpr callee
   emit $ CALL (show callee) (length args)
-generateExpr _ = undefined -- Handle other expressions later
 
 generateBlock :: [Stmt] -> Generator ()
 generateBlock = mapM_ generateStmt
