@@ -12,8 +12,11 @@ import qualified Graphics.UI.Threepenny as UI
 import Graphics.UI.Threepenny.Core
 import qualified Graphics.UI.Threepenny.Timer as UITimer
 
-import AST (EventSpec(..))
+import AST (EventSpec(..), Ident)
 import VM.EventTrigger (CompiledProgram(..))
+import VM.Stack (Value(..))
+import StateGraph (StateMachine(..), extractMachines)
+import StateGraphView (machinesHtml)
 import Simulation.SimState
 import VM.VM (VarEnv, VMState(..), execLoopWithTrace, defaultHostEnv, initVMState, handlerEnd)
 
@@ -39,13 +42,13 @@ import GUI.ASTViewer
 import GUI.BytecodeViewer
 import GUI.StackTraceViewer
 import GUI.SimulationViewer
-import GUI.LinkPanel                      -- NEW: synchronized highlighting panel
-import LinkBuild (buildLinkTable)         -- NEW: builds the Source/Token/AST link table
-import SourceLink (Selection(..))         -- NEW: SelCode etc. for VM-step highlighting
-import GUI.ErrorPanel                     -- NEW: stage indicator + error visualization
-import GUI.ApiExplorer                    -- NEW: native engine API explorer
+import GUI.LinkPanel                      -- synchronized highlighting panel
+import LinkBuild (buildLinkTable)         -- builds the Source/Token/AST link table
+import SourceLink (Selection(..))         -- SelCode etc. for VM-step highlighting
+import GUI.ErrorPanel                     -- stage indicator + error visualization
+import GUI.ApiExplorer                    -- native engine API explorer
 import GUI.DocumentationPanel
-import ErrorReport (PipelineOutcome(..), buildReport)   -- NEW
+import ErrorReport (PipelineOutcome(..), buildReport)
 
 import VM.StepControl
   ( ExecMode(..)
@@ -67,11 +70,11 @@ data TraceUpdate
   | SimUpdate SimState
   | FinalFrame [String]
 
+-- | Per state-machine variable: (current value, last transition taken).
+type GraphMemory = Map.Map Ident (Int, Maybe (Int, Int))
+
 -- | The script shown in the editor the very first time the server is
--- launched, before anyone has typed anything. Once you've edited the
--- box, 'runGui' below remembers your text (in memory, for as long as
--- the server process stays running) and pre-fills it on every
--- subsequent page load/refresh instead of falling back to this.
+-- launched, before anyone has typed anything.
 demoSource :: String
 demoSource = unlines
   [ "let x = 5"
@@ -81,54 +84,18 @@ demoSource = unlines
   ]
 
 -- | Grid dimensions for the throwaway simulation world built each
--- time a script is run from the GUI. Arbitrary but fixed -- the GUI
--- doesn't (yet) expose a way to configure world size.
+-- time a script is run from the GUI.
 simWidth, simHeight :: Int
 simWidth  = 10
 simHeight = 8
 
--- | Launch the GUI: builds the editor and all viewer panels,
--- lays them out on the page, and wires the "Compile" button to run
--- the full real pipeline exactly once per click via
--- Compiler.compileStages -- Editor -> Lexer -> Parser -> Semantic
--- Analyzer -> Bytecode Generator -> VM -> Simulation -> these panels,
--- with no stage re-run or duplicated work.
---
---   * Tokens      -- psTokens from compileStages: the real output of
---                    Lexer.lexer.
---   * AST         -- psParse from compileStages: the real output of
---                    Parser.parseProgram, shown independently of
---                    whether the later semantic/bytecode stages
---                    succeed, so you can see the AST even when
---                    semantic analysis reports an error.
---   * Bytecode    -- psResult's CompilationSuccess payload: real
---                    Bytecode.Generator output, rendered one handler
---                    and one instruction per line via
---                    GUI.BytecodeViewer.formatCompiledProgram. Cleared
---                    to a "no bytecode" message on a semantic or parse
---                    failure, rather than continuing to show whatever
---                    the previous successful compile produced.
---   * Stack Trace -- post-instruction VM snapshots are queued while
---                    the main body and every event handler run through
---                    Simulation.SimState against a real HostEnv/GridWorld.
---                    The panel displays the live IP and operand stack,
---                    then the final variables and LOAD/CALL trace.
---   * Pipeline Link -- NEW: Source / Tokens / AST / Bytecode side by
---                    side; selecting anything in one column (or moving
---                    the editor caret) highlights the matching items in
---                    the others. Built from the same single
---                    compileStages result.
+-- | Launch the GUI: builds the editor and all viewer panels, lays them
+-- out on the page, and wires the "Compile" button to run the full real
+-- pipeline exactly once per click via Compiler.compileStagesTimed.
 --
 -- Persistence: 'savedSourceRef' is created exactly once, before
--- 'startGUI' is called -- not inside 'setup'. Threepenny calls 'setup'
--- fresh for every page load/refresh (each one is a new session), so
--- anything created inside 'setup' resets every time. By creating the
--- IORef outside it and capturing it in the closure passed to
--- 'startGUI', every session shares the same reference, so a refresh
--- reopens with whatever you last typed instead of snapping back to
--- 'demoSource'. This only lasts as long as the server process itself
--- keeps running -- stopping and relaunching `--gui` still starts
--- fresh, since nothing is written to disk.
+-- 'startGUI' is called, so a page refresh reopens with whatever you
+-- last typed. This only lasts as long as the server process runs.
 runGui :: IO ()
 runGui = do
   savedSourceRef <- newIORef demoSource
@@ -149,9 +116,9 @@ setup savedSourceRef savedVarEnvRef window = do
   bytecodeViewer   <- createBytecodeViewer
   stackTraceViewer <- createStackTraceViewer
   simulationViewer <- createSimulationViewer
-  linkPanel        <- createLinkPanel                         -- NEW
-  errorPanel       <- createErrorPanel (epSourceArea editor)  -- NEW
-  apiExplorer      <- createApiExplorer (epSourceArea editor) -- NEW
+  linkPanel        <- createLinkPanel
+  errorPanel       <- createErrorPanel (epSourceArea editor)
+  apiExplorer      <- createApiExplorer (epSourceArea editor)
   documentation <- createDocumentationPanel
   void $ element (dpRoot documentation) # set UI.style [("display", "none")]
   compilationStatsPanel <- setupCompilationStatsPanel
@@ -159,6 +126,13 @@ setup savedSourceRef savedVarEnvRef window = do
   compiledProgramRef <- liftIO $ newIORef Nothing
   simStateRef <- liftIO $ newIORef (initSimState simWidth simHeight Map.empty)
   executionWorkerRef <- liftIO $ newIORef Nothing
+
+  -- State machine view: extracted machines, per-variable memory, and panel.
+  machinesRef <- liftIO $ newIORef ([] :: [StateMachine])
+  graphMemRef <- liftIO $ newIORef (Map.empty :: GraphMemory)
+  graphBody   <- UI.div # set UI.html "<i>Compile a script to see its state machine.</i>"
+  graphHdr    <- UI.h2  # set UI.text "State Machine View"
+  graphRoot   <- UI.div #+ [element graphHdr, element graphBody]
 
   timerAction <- UI.timer
   void $ pure timerAction # set UITimer.interval 16
@@ -168,13 +142,12 @@ setup savedSourceRef savedVarEnvRef window = do
       Nothing -> pure ()
       Just (LiveFrame state) -> do
         updateStackTraceViewer stackTraceViewer (formatLiveStackTrace state)
-        -- NEW: the instruction at the VM's instruction pointer lights up
-        -- across Source / Tokens / AST / Bytecode as you Step or Run.
         selectInLinkPanel linkPanel (SelCode (vmPC state))
       Just (SimUpdate state) -> do
         updateSimulationViewer simulationViewer state
-        -- NEW: keep the live property values in the API explorer current
         updateApiExplorerLive apiExplorer (simWorld state)
+        machines <- liftIO $ readIORef machinesRef
+        refreshStateGraph graphBody graphMemRef machines (simVars state)
       Just (FinalFrame lines') ->
         updateStackTraceViewer stackTraceViewer lines'
   UITimer.start timerAction
@@ -192,6 +165,7 @@ setup savedSourceRef savedVarEnvRef window = do
        , element (bvRoot bytecodeViewer)
        , element (svRoot stackTraceViewer)
        , element (simRoot simulationViewer)
+       , element graphRoot
        ]
   editorButton <- UI.button # set UI.text "Editor"
   manualButton <- UI.button # set UI.text "Language Manual"
@@ -217,17 +191,13 @@ setup savedSourceRef savedVarEnvRef window = do
     setActiveView editorButton False
     setActiveView manualButton True
 
-  -- Save the textarea's content into 'savedSourceRef' whenever it
-  -- changes (fires on blur/edit-commit, same as a normal HTML
-  -- "change" event) -- not just when Compile is clicked -- so a
-  -- refresh right after typing, without clicking Compile first,
-  -- still keeps your text.
+  -- Save the textarea's content whenever it changes, not just on Compile.
   on UI.valueChange (epSourceArea editor) $ \_ -> do
     current <- get UI.value (epSourceArea editor)
     liftIO $ writeIORef savedSourceRef current
 
-  -- NEW: moving the caret / selecting text in the editor highlights the
-  -- linked tokens, AST nodes and instructions in the Pipeline Link panel.
+  -- Moving the caret / selecting text highlights linked tokens, AST
+  -- nodes and instructions in the Pipeline Link panel.
   on UI.keyup (epSourceArea editor) $ \_ ->
     syncFromEditor linkPanel (epSourceArea editor)
   on UI.click (epSourceArea editor) $ \_ ->
@@ -319,7 +289,7 @@ setup savedSourceRef savedVarEnvRef window = do
 
     updateCompilationStatsPanel compilationStatsPanel stats
 
-    -- NEW: stage indicator + located, explained errors for this compile.
+    -- Stage indicator + located, explained errors for this compile.
     updateErrorPanel errorPanel (buildReport (outcomeOf source stages))
 
     updateTokenViewer tokenViewer (psTokens stages) (epSourceArea editor)
@@ -330,9 +300,8 @@ setup savedSourceRef savedVarEnvRef window = do
       Left parseErr ->
         updateASTViewer astViewer (Left $ "Parse failed: " ++ show parseErr)
 
-    -- NEW: build the Source -> Token -> AST link table from the same
-    -- stages (empty AST column if parsing failed) and refresh the
-    -- Pipeline Link panel.
+    -- Build the Source -> Token -> AST link table from the same stages
+    -- (empty AST column if parsing failed) and refresh the Pipeline Link panel.
     let compiledInstrs = case psResult stages of
           CompilationSuccess cp -> Just (cpInstrs cp)
           _                     -> Nothing
@@ -340,6 +309,11 @@ setup savedSourceRef savedVarEnvRef window = do
           Right (program, _) -> buildLinkTable source (psTokens stages) program compiledInstrs
           Left _             -> buildLinkTable source (psTokens stages) [] Nothing
     updateLinkPanel linkPanel linkTable
+
+    -- State machines extracted from the AST (empty if parsing failed).
+    let machines = case psParse stages of
+          Right (program, _) -> extractMachines program
+          Left _             -> []
 
     case psResult stages of
       CompilationSuccess compiledProgram -> do
@@ -352,11 +326,14 @@ setup savedSourceRef savedVarEnvRef window = do
         liftIO $ atomicWriteIORef traceQueueRef []
         liftIO $ atomicWriteIORef compiledProgramRef (Just compiledProgram)
 
+        liftIO $ writeIORef machinesRef machines
+        liftIO $ writeIORef graphMemRef Map.empty
+
         let initialVarEnv = Map.empty
             instrs = cpInstrs compiledProgram
             endPC = length instrs
 
-        -- NEW: run the main (top-level) body once so `let`/`const` values
+        -- Run the main (top-level) body once so `let`/`const` values
         -- exist when a key event later runs a handler.
         mainVars <- liftIO $ safeRunMain compiledProgram
 
@@ -365,7 +342,7 @@ setup savedSourceRef savedVarEnvRef window = do
 
         liftIO $ writeIORef simStateRef initialSimState
         liftIO $ writeIORef savedVarEnvRef initialVarEnv
-        liftIO $ enqueueTraceUpdate traceQueueRef (SimUpdate initialSimState)   -- NEW
+        liftIO $ enqueueTraceUpdate traceQueueRef (SimUpdate initialSimState)
 
         -- Initialize a fresh VM controller at instruction pointer 0.
         let initialController =
@@ -402,12 +379,14 @@ setup savedSourceRef savedVarEnvRef window = do
 
         liftIO $ writeIORef executionWorkerRef (Just worker)
 
-        -- NEW: show the first instruction in the pipeline view.
+        -- Show the first instruction in the pipeline view.
         selectInLinkPanel linkPanel (SelCode (vmPC initialVMState))
 
       SemanticErrors errs -> do
         void $ element (epStatus editor) # set UI.text
           ("Semantic errors:\n" ++ unlines (map show errs))
+        void $ element graphBody # set UI.html
+          "<i>(compile failed -- no state machine)</i>"
         updateBytecodeViewer bytecodeViewer
           ["(compile failed -- no bytecode)"]
         updateStackTraceViewer stackTraceViewer
@@ -416,6 +395,8 @@ setup savedSourceRef savedVarEnvRef window = do
       ParseError err -> do
         void $ element (epStatus editor) # set UI.text
           ("Parse error: " ++ err)
+        void $ element graphBody # set UI.html
+          "<i>(compile failed -- no state machine)</i>"
         updateBytecodeViewer bytecodeViewer
           ["(compile failed -- no bytecode)"]
         updateStackTraceViewer stackTraceViewer
@@ -423,16 +404,13 @@ setup savedSourceRef savedVarEnvRef window = do
 
 -- | Actually run every event handler registered in the compiled
 -- program once, in the order Bytecode.Generator recorded them,
--- against a fresh simulation world -- a real VM run through
--- Simulation.SimState.stepEvent, not fabricated data. Reports which
--- handlers ran, the final variable store, and the full LOAD/CALL
--- trace collected along the way.
+-- against a fresh simulation world.
 runAllHandlers :: CompiledProgram -> VarEnv -> (TraceUpdate -> IO ()) -> IO [String]
 runAllHandlers prog initialVarEnv sendTrace = do
   ref <- newIORef (initSimState simWidth simHeight initialVarEnv)
   let specs = map fst (cpHandlers prog)
       trace = sendTrace . LiveFrame
-  
+
   -- Send initial state before any handlers run
   initialSimState <- readIORef ref
   sendTrace (SimUpdate initialSimState)
@@ -442,7 +420,7 @@ runAllHandlers prog initialVarEnv sendTrace = do
     currentSimState <- readIORef ref
     sendTrace (SimUpdate currentSimState)
     ) specs
-  
+
   finalState <- readIORef ref
   pure $
     [ "Ran " ++ show (length specs) ++ " event handler(s): " ++ show specs
@@ -458,9 +436,7 @@ runMain prog varEnv trace = do
   (stFinal, ()) <- execLoopWithTrace defaultHostEnv (handlerEnd "" (cpInstrs prog) []) () trace st0
   pure (vmVars stFinal)
 
--- | NEW: what the error panel needs from one 'compileStages' run.  The
--- errors are passed as their 'show' text so ErrorReport works for every
--- present and future error kind.
+-- | What the error panel needs from one 'compileStages' run.
 outcomeOf :: String -> PipelineStages -> PipelineOutcome
 outcomeOf source stages = PipelineOutcome
   { poSource         = source
@@ -533,3 +509,30 @@ setActiveView button active =
     , ("cursor", "pointer")
     , ("padding", "6px 10px")
     ]
+
+------------------------------------------------------------------------
+-- State machine view helpers
+
+-- | Track the current value of a state variable and the last transition
+-- (old, new) so the graph can highlight the arrow that was just taken.
+advance :: Maybe (Int, Maybe (Int, Int)) -> Int -> (Int, Maybe (Int, Int))
+advance Nothing n = (n, Nothing)
+advance (Just (old, lastE)) n
+  | n == old  = (old, lastE)
+  | otherwise = (n, Just (old, n))
+
+refreshStateGraph :: Element -> IORef GraphMemory -> [StateMachine] -> VarEnv -> UI ()
+refreshStateGraph body memRef machines vars = do
+  mem <- liftIO (readIORef memRef)
+  let curOf m = case Map.lookup (smVar m) vars of
+                  Just (VInt n) -> Just n
+                  _             -> Nothing
+      mem' = Map.fromList
+        [ (smVar m, advance (Map.lookup (smVar m) mem) n)
+        | m <- machines, Just n <- [curOf m] ]
+      views = [ ( m
+                , fst <$> Map.lookup (smVar m) mem'
+                , Map.lookup (smVar m) mem' >>= snd )
+              | m <- machines ]
+  liftIO (writeIORef memRef mem')
+  void $ element body # set UI.html (machinesHtml views)

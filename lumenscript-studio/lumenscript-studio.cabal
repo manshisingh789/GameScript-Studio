@@ -50,6 +50,8 @@ library
                       , Documentation.LanguageManual
                       , Statistics.CompilationStats
                       , GUI.CompilationStatsPanel
+                      ,StateGraph
+                      ,StateGraphView
   build-depends:        base >= 4.7 && < 5
                       , deepseq
                       , text
