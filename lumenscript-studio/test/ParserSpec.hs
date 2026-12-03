@@ -91,14 +91,23 @@ spec = do
 
     it "parses a let declaration" $ do
       let toks = [tok TKwLet, tok (TIdent "health"), tok TAssign, tok (TInt 100), tok TEOF]
-      parseStatement toks `shouldBe` Right (Decl "health" (LitInt 100) p, [tok TEOF])
+      parseStatement toks `shouldBe` Right (Decl "health" Mutable (LitInt 100) p, [tok TEOF])
 
     it "parses an assignment" $ do
       let toks = [ tok (TIdent "health"), tok TAssign, tok (TIdent "health")
                  , tok TMinus, tok (TInt 10), tok TEOF
                  ]
       parseStatement toks
-        `shouldBe` Right (Assign "health" (Binary Sub (Var "health" p) (LitInt 10) p) p, [tok TEOF])
+        `shouldBe` Right (Assign (Var "health" p) (Binary Sub (Var "health" p) (LitInt 10) p) p, [tok TEOF])
+
+    it "parses an assignment to a member" $ do
+      let toks = [ tok (TIdent "player"), tok TDot, tok (TIdent "health")
+                 , tok TAssign, tok (TInt 100), tok TEOF
+                 ]
+      let lhs = Member (Var "player" p) "health" p
+      let rhs = LitInt 100
+      parseStatement toks
+        `shouldBe` Right (Assign lhs rhs p, [tok TEOF])
 
     it "parses a bare function-call statement" $ do
       let toks = [ tok (TIdent "player"), tok TDot, tok (TIdent "jump")
@@ -165,7 +174,7 @@ spec = do
                  ]
       parseProgram toks
         `shouldBe` Right
-          ( [ Decl "score" (LitInt 0) p
+          ( [ Decl "score" Mutable (LitInt 0) p
             , OnEvent (KeyPress "SPACE") [ExprStmt (Call (Member (Var "player" p) "jump" p) [] p)] p
             ]
           , [tok TEOF]

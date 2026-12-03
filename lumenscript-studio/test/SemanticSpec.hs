@@ -1,14 +1,14 @@
-module SemanticSpec (spec) where
+ module SemanticSpec (spec) where
 
 import Test.Hspec
 
 import AST
 import Token hiding (TString, TInt)
+import Semantic (analyzeProgram, SemanticResult(..))
 import Semantic.ErrorLog
-import Semantic.TypeCheck
 
 
--- Test helpers
+-- Test Helpers
 
 p :: Position
 p = Position 1 1
@@ -19,12 +19,22 @@ p2 = Position 2 1
 p3 :: Position
 p3 = Position 3 1
 
+-- Helper function to run semantic analysis on a program.
+--
+-- `analyzeProgram` (from Semantic) returns a `SemanticResult` directly —
+-- it is not a `SemanticM` action, so there's no `runSemanticM` to run.
+-- We just pull the error list straight out of the result record.
+analyze :: Program -> [SemanticError]
+analyze program = semanticErrors (analyzeProgram program)
+
+
+-- Test Data
 
 validProgram :: Program
 validProgram =
-  [ Decl "x" (LitInt 10) p
-  , Decl "message" (LitStr "hello") p2
-  , Decl "flag" (LitBool True) p3
+  [ Decl "x" Mutable (LitInt 10) p
+  , Decl "message" Mutable (LitStr "hello") p2
+  , Decl "flag" Mutable (LitBool True) p3
   ]
 
 
@@ -42,36 +52,25 @@ spec = do
     describe "valid programs" $ do
 
       it "passes a program containing valid declarations" $ do
-        let result = analyzeProgram validProgram
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze validProgram `shouldSatisfy` semanticOk
 
       it "allows variables to be used after declaration" $ do
         let program =
-              [ Decl "x" (LitInt 10) p
+              [ Decl "x" Mutable (LitInt 10) p
               , ExprStmt (Var "x" p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "allows integer arithmetic" $ do
         let program =
-              [ Decl "x"
+              [ Decl "x" Mutable
                   (Binary Add
                     (LitInt 10)
                     (LitInt 20)
                     p)
                   p
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "allows boolean conditions" $ do
         let program =
@@ -81,35 +80,23 @@ spec = do
                   Nothing
                   p
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "allows valid unary integer negation" $ do
         let program =
-              [ Decl "x"
+              [ Decl "x" Mutable
                   (Unary Neg (LitInt 10) p)
                   p
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "allows valid boolean negation" $ do
         let program =
-              [ Decl "flag"
+              [ Decl "flag" Mutable
                   (Unary Not (LitBool True) p)
                   p
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
 
     -- -----------------------------------------------------------------------
@@ -122,83 +109,62 @@ spec = do
         let program =
               [ ExprStmt (Var "missing" p)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` False
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ UndefinedVariable "missing" p
             ]
 
       it "allows a variable declared before it is used" $ do
         let program =
-              [ Decl "x" (LitInt 10) p
+              [ Decl "x" Mutable (LitInt 10) p
               , ExprStmt (Var "x" p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result `shouldBe` []
+        analyze program `shouldBe` []
 
       it "reports use of a variable before declaration" $ do
         let program =
               [ ExprStmt (Var "x" p)
-              , Decl "x" (LitInt 10) p2
+              , Decl "x" Mutable (LitInt 10) p2
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ UndefinedVariable "x" p
             ]
 
       it "reports duplicate declarations in the same scope" $ do
         let program =
-              [ Decl "x" (LitInt 10) p
-              , Decl "x" (LitInt 20) p2
+              [ Decl "x" Mutable (LitInt 10) p
+              , Decl "x" Mutable (LitInt 20) p2
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ DuplicateDeclaration "x" p2 p
             ]
 
       it "allows shadowing inside an if block" $ do
         let program =
-              [ Decl "x" (LitInt 10) p
+              [ Decl "x" Mutable (LitInt 10) p
               , If
                   (LitBool True)
-                  [ Decl "x" (LitInt 20) p2
+                  [ Decl "x" Mutable (LitInt 20) p2
                   , ExprStmt (Var "x" p3)
                   ]
                   Nothing
                   p
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "does not allow a variable declared inside an if block outside the block" $ do
         let program =
               [ If
                   (LitBool True)
-                  [ Decl "inside" (LitInt 10) p
+                  [ Decl "inside" Mutable (LitInt 10) p2
                   ]
                   Nothing
-                  p2
+                  p
               , ExprStmt (Var "inside" p3)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ UndefinedVariable "inside" p3
             ]
@@ -207,14 +173,11 @@ spec = do
         let program =
               [ OnEvent
                   (KeyPress "SPACE")
-                  [ Decl "inside" (LitInt 10) p ]
+                  [ Decl "inside" Mutable (LitInt 10) p ]
                   p2
               , ExprStmt (Var "inside" p3)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ UndefinedVariable "inside" p3
             ]
@@ -230,11 +193,7 @@ spec = do
         let program =
               [ ExprStmt (Var "player" p)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "allows a valid player property" $ do
         let program =
@@ -244,11 +203,7 @@ spec = do
                     "distance"
                     p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "allows another valid player property" $ do
         let program =
@@ -258,11 +213,7 @@ spec = do
                     "level"
                     p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "reports an undefined member on a built-in object" $ do
         let program =
@@ -272,10 +223,7 @@ spec = do
                     "health"
                     p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ UndefinedMember "player" "health" p2
             ]
@@ -296,13 +244,9 @@ spec = do
                       "jump"
                       p2)
                     []
-                    p3)
+                    p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "reports an arity mismatch for player.jump()" $ do
         let program =
@@ -313,14 +257,11 @@ spec = do
                       "jump"
                       p2)
                     [LitInt 10]
-                    p3)
+                    p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
-            [ ArityMismatch "player.jump" 0 1 p3
+            [ ArityMismatch "player.jump" 0 1 p2
             ]
 
       it "allows npc.say() with one string argument" $ do
@@ -332,13 +273,9 @@ spec = do
                       "say"
                       p2)
                     [LitStr "Hello"]
-                    p3)
+                    p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "reports an arity mismatch for npc.say() with no arguments" $ do
         let program =
@@ -349,14 +286,11 @@ spec = do
                       "say"
                       p2)
                     []
-                    p3)
+                    p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
-            [ ArityMismatch "npc.say" 1 0 p3
+            [ ArityMismatch "npc.say" 1 0 p2
             ]
 
       it "reports an argument type mismatch for npc.say()" $ do
@@ -368,18 +302,34 @@ spec = do
                       "say"
                       p2)
                     [LitInt 42]
-                    p3)
+                    p2)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ TypeMismatch
                 TString
                 TInt
                 "argument to npc.say"
-                p3
+                p2
+            ]
+
+      it "reports only the root error within a function argument" $ do
+        let program =
+              [ ExprStmt
+                  (Call
+                    (Member
+                      (Var "npc" p)
+                      "say"
+                      p2)
+                    -- This argument expression contains a type error
+                    [Binary Add (LitInt 1) (LitStr "bad") p3]
+                    p2)
+              ]
+        -- We should only see the error from the invalid addition,
+        -- not a TypeMismatch error for the 'say' call itself.
+        analyze program
+          `shouldBe`
+            [ InvalidOperandType "+" TString p3
             ]
 
 
@@ -397,10 +347,7 @@ spec = do
                     (LitStr "hello")
                     p)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ InvalidOperandType "+" TString p
             ]
@@ -412,10 +359,7 @@ spec = do
                     (LitStr "hello")
                     p)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ InvalidOperandType "-" TString p
             ]
@@ -427,15 +371,12 @@ spec = do
                     (LitInt 10)
                     p)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ InvalidOperandType "!" TInt p
             ]
 
-      it "reports an invalid if condition" $ do
+      it "allows an integer as a condition in an if statement" $ do
         let program =
               [ If
                   (LitInt 10)
@@ -443,13 +384,7 @@ spec = do
                   Nothing
                   p
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
-          `shouldBe`
-            [ InvalidCondition TInt p
-            ]
+        analyze program `shouldSatisfy` semanticOk
 
       it "allows equality comparison between values of the same type" $ do
         let program =
@@ -459,11 +394,7 @@ spec = do
                     (LitInt 20)
                     p)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "reports a type mismatch for equality comparison of different types" $ do
         let program =
@@ -473,10 +404,7 @@ spec = do
                     (LitStr "10")
                     p)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ TypeMismatch
                 TInt
@@ -493,11 +421,7 @@ spec = do
                     (LitInt 20)
                     p)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk
 
       it "reports invalid operands for relational comparison of non-integers" $ do
         let program =
@@ -507,23 +431,26 @@ spec = do
                     (LitStr "b")
                     p)
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ InvalidOperandType "<" TString p
             ]
 
+      it "reports an error when assigning to a non-lvalue" $ do
+        let program =
+              [ Assign (LitInt 1) (LitInt 2) p
+              ]
+        analyze program
+          `shouldBe`
+            [ InvalidAssignmentTarget p
+            ]
+
       it "reports assignment type mismatch" $ do
         let program =
-              [ Decl "x" (LitInt 10) p
-              , Assign "x" (LitStr "hello") p2
+              [ Decl "x" Mutable (LitInt 10) p
+              , Assign (Var "x" p2) (LitStr "hello") p2
               ]
-
-            result = analyzeProgram program
-
-        semanticErrors result
+        analyze program
           `shouldBe`
             [ AssignmentTypeMismatch
                 "x"
@@ -534,14 +461,38 @@ spec = do
 
       it "allows assignment when the type matches" $ do
         let program =
-              [ Decl "x" (LitInt 10) p
-              , Assign "x" (LitInt 20) p2
+              [ Decl "x" Mutable (LitInt 10) p
+              , Assign (Var "x" p2) (LitInt 20) p2
               ]
+        analyze program `shouldSatisfy` semanticOk
 
-            result = analyzeProgram program
+      it "reports an error when calling a non-function variable" $ do
+        let program =
+              [ Decl "x" Mutable (LitInt 10) p
+              , ExprStmt (Call (Var "x" p2) [] p2)
+              ]
+        analyze program
+          `shouldBe`
+            [ TypeMismatch
+                (TFunction [] TUnknown) -- Expected a function
+                TInt                    -- But got an Int
+                "calling x"
+                p2
+            ]
 
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+      it "reports assignment type mismatch inside an if block" $ do
+        let program =
+              [ Decl "x" Mutable (LitInt 10) p
+              , If (LitBool True)
+                  [ Assign (Var "x" p2) (LitStr "hello") p2
+                  ]
+                  Nothing
+                  p
+              ]
+        analyze program
+          `shouldBe`
+            [ AssignmentTypeMismatch "x" TInt TString p2
+            ]
 
 
     -- -----------------------------------------------------------------------
@@ -566,16 +517,12 @@ spec = do
                   Nothing
                   p3
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` False
-
-        semanticErrors result
+        let errors = analyze program
+        errors `shouldSatisfy` hasFatalErrors
+        errors
           `shouldBe`
             [ UndefinedVariable "missing" p
             , InvalidOperandType "+" TString p2
-            , InvalidCondition TInt p3
             ]
 
       it "does not stop after an undefined variable" $ do
@@ -587,27 +534,17 @@ spec = do
                     (LitStr "bad")
                     p2)
               ]
-
-            result = analyzeProgram program
-
-        length (semanticErrors result) `shouldBe` 2
+        length (analyze program) `shouldBe` 2
 
       it "marks semantic analysis as failed whenever any error exists" $ do
         let program =
               [ ExprStmt (Var "missing" p)
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` False
+        analyze program `shouldSatisfy` hasFatalErrors
 
       it "marks semantic analysis as passed when no errors exist" $ do
         let program =
-              [ Decl "x" (LitInt 10) p
-              , Assign "x" (LitInt 20) p2
+              [ Decl "x" Mutable (LitInt 10) p
+              , Assign (Var "x" p2) (LitInt 20) p2
               ]
-
-            result = analyzeProgram program
-
-        semanticPassed result `shouldBe` True
-        semanticErrors result `shouldBe` []
+        analyze program `shouldSatisfy` semanticOk

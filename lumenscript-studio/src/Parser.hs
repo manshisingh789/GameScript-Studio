@@ -11,6 +11,7 @@ import Token
 import AST
 import ParserTypes
 import ParserExpressions (parseExpression)
+
 -- program = { statement } ;
 parseProgram :: [Token] -> ParseResult Program
 parseProgram ts = go (skipNewlines ts) []
@@ -20,12 +21,17 @@ parseProgram ts = go (skipNewlines ts) []
       Just t | tokenType t == TEOF -> pure (reverse acc, rest)
       _ -> do
         (stmt, rest') <- parseStatement rest
-        go (skipNewlines rest') (stmt:acc)
+        go (skipSemicolons (skipNewlines rest')) (stmt:acc)
+
+    skipSemicolons ts = case peek ts of
+      Just t | tokenType t == TSemicolon -> skipSemicolons (drop 1 ts)
+      _ -> ts
 -- statement = declaration | assignment | eventStatement | ifStatement | functionCall ;
 parseStatement :: [Token] -> ParseResult Stmt
 parseStatement [] = Left (ParseError "Unexpected end of input while parsing statement" eofPosition)
 parseStatement ts@(t:_) = case tokenType t of
   TKwLet -> parseDeclaration ts
+  TKwConst -> parseDeclaration ts
   TKwIf  -> parseIfStatement ts
   TKwOn  -> parseEventStatement ts
   TIdent _ -> parseAssignmentOrExprStatement ts
@@ -33,15 +39,17 @@ parseStatement ts@(t:_) = case tokenType t of
 -- declaration = "let" identifier "=" expression ;
 parseDeclaration :: [Token] -> ParseResult Stmt
 parseDeclaration (kw:rest0)
-  | tokenType kw == TKwLet = case rest0 of
+  | tokenType kw `elem` [TKwLet, TKwConst] = 
+    let mutability = if tokenType kw == TKwLet then Mutable else Immutable
+    in case rest0 of
       (idTok:eqTok:rest1)
         | TIdent name <- tokenType idTok
         , tokenType eqTok == TAssign -> do
             (rhs, rest2) <- parseExpression rest1
-            pure (Decl name rhs (tokenPosition idTok), rest2)
-      (t:_) -> Left (ParseError "Malformed 'let' declaration: expected identifier '=' expression" (tokenPosition t))
-      [] -> Left (ParseError "Unexpected end of input in 'let' declaration" eofPosition)
-parseDeclaration (t:_) = Left (ParseError "Expected 'let'" (tokenPosition t))
+            pure (Decl name mutability rhs (tokenPosition idTok), rest2)
+      (t:_) -> Left (ParseError "Malformed declaration: expected identifier '=' expression" (tokenPosition t))
+      [] -> Left (ParseError "Unexpected end of input in declaration" eofPosition)
+parseDeclaration (t:_) = Left (ParseError "Expected 'let' or 'const'" (tokenPosition t))
 parseDeclaration [] = Left (ParseError "Unexpected end of input" eofPosition)
 -- assignment    = identifier "=" expression ;
 -- functionCall  = member "(" [ argumentList ] ")" ;   (as a statement)
@@ -53,16 +61,16 @@ parseDeclaration [] = Left (ParseError "Unexpected end of input" eofPosition)
 -- the grammar, statement's only expression-shaped alternative is
 -- functionCall, not bare expressions like "x + 1" on their own line).
 parseAssignmentOrExprStatement :: [Token] -> ParseResult Stmt
-parseAssignmentOrExprStatement (idTok:eqTok:rest)
-  | TIdent name <- tokenType idTok
-  , tokenType eqTok == TAssign = do
-      (rhs, rest') <- parseExpression rest
-      pure (Assign name rhs (tokenPosition idTok), rest')
 parseAssignmentOrExprStatement ts = do
   (expr, rest) <- parseExpression ts
-  case expr of
-    Call {} -> pure (ExprStmt expr, rest)
-    _ -> Left (ParseError "Expression statement must be a function call" eofPosition)
+  case rest of
+    (t:rest') | tokenType t == TAssign -> do
+      (rhs, rest'') <- parseExpression rest'
+      case expr of
+        Var _ pos -> pure (Assign expr rhs pos, rest'')
+        Member _ _ pos -> pure (Assign expr rhs pos, rest'')
+        _ -> Left (ParseError "Invalid assignment target" (case ts of (t':_) -> tokenPosition t'; _ -> eofPosition))
+    _ -> pure (ExprStmt expr, rest)
 -- ifStatement = "if" expression ":" block [ "else" ":" block ] ;
 parseIfStatement :: [Token] -> ParseResult Stmt
 parseIfStatement (kw:rest0)
@@ -101,4 +109,8 @@ parseBlock ts = do
       Nothing -> Left (ParseError "Unterminated block: missing '}'" eofPosition)
       _ -> do
         (stmt, rest') <- parseStatement rest
-        go (skipNewlines rest') (stmt:acc)
+        go (skipSemicolons (skipNewlines rest')) (stmt:acc)
+
+    skipSemicolons ts = case peek ts of
+      Just t | tokenType t == TSemicolon -> skipSemicolons (drop 1 ts)
+      _ -> ts

@@ -11,6 +11,11 @@ import AST
 import Token (Position)
 import Semantic.ErrorLog
 import Semantic.SymbolTable
+import HostBindings (hostGlobalFunctions, GlobalFunction(..))
+
+isHostFunction :: String -> Bool
+isHostFunction name = any (\(GlobalFunction funcName _ _) -> funcName == name) hostGlobalFunctions
+
 
 -- | Entry point: walk a whole program and return every scope-related
 -- error found (UndefinedVariable, UndefinedFunction, UndefinedMember,
@@ -22,8 +27,10 @@ import Semantic.SymbolTable
 -- name with its real inferred type; that keeps scope-checking and
 -- type-checking as two independently testable passes instead of one
 -- tangled one.
-resolveProgram :: Program -> [SemanticError]
-resolveProgram stmts = snd (runSemanticM (resolveStmts emptyTable stmts))
+resolveProgram :: Program -> ([SemanticError], SymbolTable)
+resolveProgram stmts =
+  let (finalTable, errors) = runSemanticM (resolveStmts emptyTable stmts)
+  in (errors, finalTable)
 
 -- | Resolve a sequence of statements left-to-right, threading the
 -- symbol table forward so later statements see earlier "let"s.
@@ -31,20 +38,19 @@ resolveStmts :: SymbolTable -> [Stmt] -> SemanticM SymbolTable
 resolveStmts = foldM resolveStmt
 
 resolveStmt :: SymbolTable -> Stmt -> SemanticM SymbolTable
-resolveStmt st (Decl name rhs pos) = do
-  resolveExpr st rhs
-  case declare name TUnknown pos st of
+resolveStmt st (Decl name _ rhs pos) = do
+  _ <- resolveExpr st rhs
+  let result = declare name TUnknown Mutable pos st
+  case result of
     Left firstPos -> do
       logError (DuplicateDeclaration name pos firstPos)
       pure st                 -- keep the original binding; don't let a
                                -- bad redeclaration corrupt later lookups
     Right st' -> pure st'
-resolveStmt st (Assign name rhs pos) = do
+resolveStmt st (Assign lhs rhs pos) = do
+  resolveExpr st lhs
   resolveExpr st rhs
-  case lookupSymbol name st of
-    Just _  -> pure ()
-    Nothing -> logError (UndefinedVariable name pos)
-    -- Note: assigning to a built-in object name (e.g. "player = 5") is
+  pure st -- Note: assigning to a built-in object name (e.g. "player = 5") is
     -- also caught here, since built-ins are never in the variable
     -- table -- it just currently reads as "undefined variable" rather
     -- than a more specific "player is not assignable" message.
@@ -77,9 +83,8 @@ resolveExpr st (Var name pos) =
   case lookupSymbol name st of
     Just _ -> pure ()
     Nothing
-      | isBuiltinObject name -> pure ()  -- "player" etc. used bare; not
-                                          -- this pass's job to say
-                                          -- whether that's meaningful
+      | isBuiltinObject name -> pure ()
+      | isHostFunction name -> pure ()
       | otherwise -> logError (UndefinedVariable name pos)
 resolveExpr st (Member baseExpr field pos) = do
   resolveExpr st baseExpr
