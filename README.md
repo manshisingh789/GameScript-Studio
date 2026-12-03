@@ -98,6 +98,12 @@ on collision "player" "coin": score = score + 10
 
 The LumenScript Studio IDE includes a built-in documentation viewer, providing a complete Language Manual that covers syntax, engine APIs, and practical examples. This allows you to learn and reference the language without leaving the editor.
 
+Project references:
+
+- [User manual](docs/user_manual.md)
+- [Engine API documentation](docs/api_documentation.md)
+- [Test cases and test reports](docs/test_cases_and_test_reports.md)
+
 ## Project Roadmap
 
 - [x] **Lexer**: Tokenizes the source code. (Complete and documented)
