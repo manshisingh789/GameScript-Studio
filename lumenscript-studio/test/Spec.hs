@@ -16,7 +16,11 @@ import qualified CompilationStatsSpec
 import qualified ExecutionWorkerSpec
 import qualified ApiIntegrationSpec
 import qualified LanguageManualSpec
-
+import qualified ApiCatalogSpec
+import qualified ApiCatalogCompilerSpec
+import qualified LinkBuildSpec
+import qualified SourceLinkSpec
+import qualified ErrorReportSpec
 main :: IO ()
 main = hspec $ do
   LexerSpec.spec
@@ -39,3 +43,8 @@ main = hspec $ do
   ExecutionWorkerSpec.spec
   ApiIntegrationSpec.spec
   LanguageManualSpec.spec
+  ApiCatalogSpec.spec
+  ApiCatalogCompilerSpec.spec
+  LinkBuildSpec.spec
+  SourceLinkSpec.spec
+  ErrorReportSpec.spec

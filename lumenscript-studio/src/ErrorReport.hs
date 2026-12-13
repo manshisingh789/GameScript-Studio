@@ -189,7 +189,7 @@ numAfter key s =
 -- Lexing errors
 
 lexDiag :: String -> [Token] -> (Token, String) -> Diagnostic
-lexDiag src toks (t, s) = Diagnostic
+lexDiag src toks (t, s0) = Diagnostic
   { dgStage = StLex
   , dgTitle = "unrecognized text"
   , dgMessage = if null s then "Unexpected character" else "Unexpected `" ++ s ++ "`"
@@ -202,9 +202,11 @@ lexDiag src toks (t, s) = Diagnostic
   , dgLine = l, dgColumn = c, dgOffset = off, dgLength = len
   }
   where
+    -- the lexer already words its message as "Unexpected character: @";
+    -- keep only the offending text so it is not wrapped twice
+    s = fromMaybe s0 (stripPrefix "Unexpected character: " s0)
     Position pl pc = tokenPosition t
     (l, c, off, len) = locate src toks (Just (pl, pc)) (Just (length s))
-
 ------------------------------------------------------------------------
 -- Parse errors
 
