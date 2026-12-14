@@ -15,12 +15,14 @@ library
                       , ParserTypes
                       , ParserExpressions
                       , HostBindings
+                      , Semantic
                       , Semantic.SymbolTable
                       , Semantic.ScopeResolution
                       , Semantic.TypeCheck
                       , Semantic.ErrorLog
                       , Bytecode.Instruction
                       , Bytecode.Generator
+                      , Bytecode.SymbolTable
                       , VM.VM
                       , VM.Stack
                       , VM.EventTrigger
@@ -31,7 +33,27 @@ library
                       , GUI.ASTViewer
                       , GUI.BytecodeViewer
                       , GUI.StackTraceViewer
+                      , GUI.SimulationViewer
+                      , Compiler
+                      , GUI.Panel
+                      , GUI.App
+                      , VM.ExecutionWorker
+                      , VM.StepControl
+                      , SourceLink
+                      , LinkBuild
+                      , GUI.LinkPanel
+                      , ErrorReport
+                      , GUI.ErrorPanel
+                      , ApiCatalog
+                      , GUI.ApiExplorer
+                      , GUI.DocumentationPanel
+                      , Documentation.LanguageManual
+                      , Statistics.CompilationStats
+                      , GUI.CompilationStatsPanel
+                      ,StateGraph
+                      ,StateGraphView
   build-depends:        base >= 4.7 && < 5
+                      , deepseq
                       , text
                       , containers
                       , mtl
@@ -61,7 +83,23 @@ test-suite lumenscript-studio-test
                       , BytecodeSpec
                       , VMSpec
                       , DemoSpec
+                      , CompilerSpec
+                      , GridWorldSpec
+                      , SimStateSpec
+                      , GUIPanelSpec
+                      , CompilerStagesSpec
+                      , CompilationStatsSpec
+                      , ExecutionWorkerSpec
+                      , LinkBuildSpec
+                      , SourceLinkSpec
+                      , SourceLinkFixture
+                      , ErrorReportSpec
+                      , ApiCatalogSpec
+                      , ApiCatalogCompilerSpec
+                      , ApiIntegrationSpec
+                      , LanguageManualSpec
   build-depends:        base
                       , lumenscript-studio
                       , hspec
+                      , containers
   default-language:    Haskell2010
